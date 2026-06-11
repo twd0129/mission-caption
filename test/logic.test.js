@@ -178,6 +178,27 @@ test("buildSystemPrompt: 용어집 ON 시 타깃 용어 주입, OFF 시 미주�
   assert.ok(!off.includes("covenant → 언약"), "OFF면 용어집 미주입");
 });
 
+test("프롬프트 범용화 회귀: 주제 게이트 금지 (2026-06-11 거부 버그)", () => {
+  // 모든 방향이 범용 통역사여야 하고, 주제 제한·맥락 되묻기를 금지해야 한다
+  for (const dir of Object.keys(L.SYSTEM_PROMPTS)) {
+    const p = L.SYSTEM_PROMPTS[dir];
+    assert.ok(
+      !/만 번역|only translates? (topics|subjects)/i.test(p),
+      `${dir}: 주제 한정 문구가 있으면 안 됨`
+    );
+    assert.ok(
+      /주제를 판단·제한하지|Never judge or restrict the topic|話題を判断・制限しない/.test(p),
+      `${dir}: 주제 무제한 규칙 필수`
+    );
+  }
+  // 프리셋 컨텍스트 주입 시에도 "참고용일 뿐 주제 제한 아님" 가드가 붙어야 한다
+  const s = L.buildSystemPrompt(L.SYSTEM_PROMPTS.ja2ko, {
+    context: L.REFORMED_PRESET.context,
+    useGlossary: false,
+  });
+  assert.ok(s.includes("주제를 제한하지 않는다"), "컨텍스트 가드 문구 필수");
+});
+
 test("buildSystemPrompt: 일본어 타깃은 ja 용어 주입", () => {
   const s = L.buildSystemPrompt(L.SYSTEM_PROMPTS.en2ja, {
     glossary: L.REFORMED_PRESET.glossary,

@@ -3,7 +3,7 @@
  * 앱 셸(html/js/manifest/icon)만 캐시-우선으로 오프라인 설치 가능하게 한다.
  * Anthropic API 호출과 폰트는 절대 가로채지 않는다(항상 네트워크).
  */
-const CACHE = "mission-caption-v1";
+const CACHE = "mission-caption-v2.2";
 const SHELL = ["./", "./index.html", "./logic.js", "./manifest.json", "./icon.svg"];
 
 self.addEventListener("install", (e) => {
