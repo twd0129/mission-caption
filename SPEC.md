@@ -39,3 +39,36 @@
 
 ## 명시적 비범위 (v1)
 - Whisper/서버 STT, 프록시 서버, 네이티브 앱(Xcode 설치 후 별도 트랙), 세션 Sonnet 요약(v2).
+
+---
+
+# v2 추가 — Gemini Live 동시통역 모드 (2026-06-11 주인 승인)
+
+## 목표
+Gemini 3.5 Live Translate를 제3의 모드("동시통역")로 통합 — 음성→음성 실시간, 목소리 보존, 자동 언어감지.
+
+## API 계약 (공식 문서 확인됨)
+- WS: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={GOOGLE_API_KEY}`
+- setup 메시지:
+```json
+{"setup":{"model":"models/gemini-3.5-live-translate-preview",
+  "generationConfig":{"responseModalities":["AUDIO"],
+    "inputAudioTranscription":{},"outputAudioTranscription":{},
+    "translationConfig":{"targetLanguageCode":"ko","echoTargetLanguage":true}}}}
+```
+- 오디오 입력: `{"realtimeInput":{"audio":{"data":"<base64 PCM16>","mimeType":"audio/pcm;rate=16000"}}}` (16kHz mono 16-bit LE)
+- 수신: `serverContent.modelTurn.parts[]`(24kHz PCM 오디오) + `inputTranscription`/`outputTranscription`(텍스트)
+- 언어: en/ja/ko 지원 (자동 감지 — 타깃만 지정)
+
+## 구현 요구
+1. **오디오 캡처**: getUserMedia → AudioContext + AudioWorklet에서 16kHz PCM16 다운샘플 → base64 → WS 전송 (iOS Safari AudioWorklet 지원 확인됨).
+2. **오디오 재생**: 24kHz PCM 청크를 AudioContext 큐 스케줄링으로 끊김 없이 재생. 시작은 사용자 제스처(시작 버튼) 이후.
+3. **UI**: 모드 탭에 "🎧 동시통역" 추가 — 타깃 언어 선택(한/일/영), echoTargetLanguage 토글, 원문/번역 자막 동시 표시(transcription), 음성 출력 음소거 토글(자막만 모드).
+4. **키**: 설정에 Google AI Studio 키 입력칸 추가 (Anthropic 키와 별도, localStorage).
+5. **세션 기록**: transcription을 기존 세션 로그 형식에 통합.
+6. **테스트**: PCM 변환·base64 프레이밍·서버 메시지 파싱을 순수 함수로 분리해 node 단위테스트.
+7. **에러 처리**: WS 끊김 자동 재연결(지수 백오프 3회), 429/할당량 메시지 한국어 안내.
+
+## 주의
+- preview 모델 — 응답 스키마 방어적 파싱.
+- 과금: 무료 티어 한도 있음, 장시간 사용 시 과금 — 설정 화면에 안내 문구.

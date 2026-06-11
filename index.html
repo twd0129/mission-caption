@@ -247,7 +247,7 @@
 
 <!-- 설정/키 입력 화면 -->
 <div id="setup">
-  <div class="logo">Mission Caption<small>실시간 통역 · EN · KO · JA</small></div>
+  <div class="logo">Mission Caption<small>실시간 통역 · 日 · 한 · EN</small></div>
   <div class="label">Anthropic API 키</div>
   <input type="password" id="key-input" placeholder="sk-ant-..." autocomplete="off" autocorrect="off" spellcheck="false">
   <button class="btn-primary" onclick="saveKey()">시작하기</button>
@@ -261,6 +261,7 @@
     <div class="tabs">
       <button class="tab active" id="tab-lecture" onclick="setUiMode('lecture')">강의</button>
       <button class="tab" id="tab-conv" onclick="setUiMode('conv')">대화</button>
+      <button class="tab" id="tab-live" onclick="setUiMode('live')">🎧 동시</button>
     </div>
     <button class="icon-btn" onclick="openSettings()">⚙</button>
   </div>
@@ -311,12 +312,44 @@
       </div>
     </div>
   </div>
+
+  <!-- 동시통역 모드 (Gemini Live) -->
+  <div id="live-view" class="hidden" style="flex:1; display:flex; flex-direction:column; min-height:0;">
+    <div class="dirbar" id="live-ctrl" style="gap:8px; align-items:center;">
+      <button class="dir" id="live-swap" style="font-size:13px;padding:9px 16px;border-color:var(--accent);color:var(--accent);background:rgba(200,169,126,0.1);flex-shrink:0;" onclick="swapLiveLang()">日 → 한 ⇄</button>
+      <button class="dir" id="live-en" data-l="en" onclick="setLiveLang('en')" style="flex-shrink:0;">EN</button>
+      <button class="dir" id="live-echo" onclick="toggleEcho()">echo ON</button>
+      <button class="dir" id="live-mute" onclick="toggleMute()">🔊 음성</button>
+    </div>
+    <div id="live-output" style="flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:22px 20px 12px; display:flex; flex-direction:column;">
+      <div class="empty" id="live-empty">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+        <p>시작을 눌러 동시통역 (음성→음성)</p>
+      </div>
+    </div>
+    <div class="bottom">
+      <div class="status"><div class="dot" id="v-dot"></div><span class="stxt" id="v-stxt">대기 중</span></div>
+      <button class="mic" id="v-mic" onclick="toggleLive()">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+      </button>
+      <div class="side-btns">
+        <button class="mini" onclick="downloadLog()">저장</button>
+        <button class="mini" onclick="clearSession()">지우기</button>
+      </div>
+    </div>
+    <p style="font-size:10px;color:var(--text-dimmer);text-align:center;padding:0 16px 8px;line-height:1.6;">
+      Gemini Live preview — 무료 티어 한도 있음. 장시간 사용 시 과금될 수 있습니다.
+    </p>
+  </div>
 </div>
 
 <!-- 설정 패널 -->
 <div class="overlay" id="settings" onclick="if(event.target===this)closeSettings()">
   <div class="panel">
     <h3>설정</h3>
+    <div class="label">Google AI Studio 키 (동시통역 모드용)</div>
+    <input type="password" id="gkey-input" placeholder="AIza..." autocomplete="off" autocorrect="off" spellcheck="false">
+    <button class="btn-ghost" onclick="saveGoogleKey()">Google 키 저장</button>
     <div class="row"><span>용어집 (개혁주의 신학)</span><div class="toggle on" id="gloss-toggle" onclick="toggleGloss()"></div></div>
     <div class="row"><span>자막 크기</span>
       <div class="seg" id="size-seg">
@@ -341,8 +374,9 @@ const L = window.MCLogic;
 
 // ── 상태 ──────────────────────────────────────────────
 let apiKey = "";
-let mode = "en2ko";          // 6방향 중 현재 (= STT 언어 결정)
-let uiMode = "lecture";      // 'lecture' | 'conv'
+let googleKey = "";          // Gemini Live 용 (별도 보관)
+let mode = "ja2ko";          // 6방향 중 현재 (= STT 언어 결정). 기본: 일본 사역(일→한)
+let uiMode = "lecture";      // 'lecture' | 'conv' | 'live'
 let useGlossary = true;
 let capSize = 22;
 let history = [];            // [{role,content}...] 맥락(최근 3쌍)
@@ -355,13 +389,21 @@ let silenceTimer = null;
 const SILENCE_MS = 1400;    // 침묵 타임아웃 → remainder 강제 플러시
 let convActive = false, convFinal = "";
 
+// 동시통역(Gemini Live) 상태
+let liveTargetLang = "ko";
+let liveEcho = true;
+let liveMuted = false;
+
 const queue = L.createQueue(processItem);
 
 // ── 초기화 ────────────────────────────────────────────
 window.addEventListener("load", () => {
   apiKey = localStorage.getItem("mc_key") || "";
+  googleKey = localStorage.getItem("mc_gkey") || "";
   restoreSession();
   renderDirbar();
+  reflectLiveLang();
+  document.getElementById("live-echo").classList.toggle("active", liveEcho);
   if (apiKey) showApp();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -393,7 +435,8 @@ function showApp() {
 function renderDirbar() {
   const bar = document.getElementById("dirbar");
   bar.innerHTML = "";
-  for (const dir of ["en2ko","ko2en","en2ja","ja2en","ko2ja","ja2ko"]) {
+  // 일본 사역 전용: 일↔한을 상단에, 그다음 영어 조합
+  for (const dir of ["ja2ko","ko2ja","en2ko","ko2en","en2ja","ja2en"]) {
     const meta = L.DIRECTIONS[dir];
     const b = document.createElement("button");
     b.className = "dir" + (dir === mode ? " active" : "");
@@ -414,11 +457,16 @@ function setMode(dir) {
 // ── UI 모드 전환 ──────────────────────────────────────
 function setUiMode(m) {
   if (listening) stopLecture();
+  if (uiMode === "live" && m !== "live") stopLive();
   uiMode = m;
   document.getElementById("tab-lecture").classList.toggle("active", m === "lecture");
   document.getElementById("tab-conv").classList.toggle("active", m === "conv");
+  document.getElementById("tab-live").classList.toggle("active", m === "live");
   document.getElementById("lecture-view").classList.toggle("hidden", m !== "lecture");
   document.getElementById("conv-view").classList.toggle("hidden", m !== "conv");
+  document.getElementById("live-view").classList.toggle("hidden", m !== "live");
+  // 방향 바는 v1(강의/대화)에서만 — 동시통역은 자체 타깃선택 사용
+  document.getElementById("dirbar").classList.toggle("hidden", m === "live");
   persist();
 }
 
@@ -654,6 +702,8 @@ function restoreSession() {
       const b = makeBlock(e.srcText);
       b.querySelector(".block-time").textContent = e.time;
       updateBlock(b, e.translated, false);
+    } else if (uiMode === "live") {
+      renderLiveEntry(e);
     } else {
       addBubble("src", e.srcText, e.srcLang);
       const t = addBubble("tgt", e.translated, e.tgtLang);
@@ -664,11 +714,15 @@ function restoreSession() {
 
 function clearSession() {
   if (listening) stopLecture();
+  if (liveOn) stopLive();
   entries = []; history = []; buffer = ""; startedAt = nowStamp();
   document.getElementById("output").innerHTML =
     '<div class="empty" id="empty"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/></svg><p>마이크를 눌러 강의 통역 시작</p></div>';
   document.getElementById("history").innerHTML =
     '<div class="empty" id="conv-empty"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><p>버튼을 누르고 말하세요</p></div>';
+  document.getElementById("live-output").innerHTML =
+    '<div class="empty" id="live-empty"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg><p>시작을 눌러 동시통역 (음성→음성)</p></div>';
+  liveCurBlock = null;
   persist();
   toast("세션을 지웠습니다");
 }
@@ -686,8 +740,16 @@ function downloadLog() {
 }
 
 // ── 설정 ──────────────────────────────────────────────
-function openSettings() { document.getElementById("settings").classList.add("open"); }
+function openSettings() {
+  document.getElementById("gkey-input").value = googleKey;
+  document.getElementById("settings").classList.add("open");
+}
 function closeSettings() { document.getElementById("settings").classList.remove("open"); }
+function saveGoogleKey() {
+  googleKey = document.getElementById("gkey-input").value.trim();
+  localStorage.setItem("mc_gkey", googleKey);
+  toast(googleKey ? "Google 키 저장됨" : "Google 키 삭제됨");
+}
 function toggleGloss() {
   useGlossary = !useGlossary;
   document.getElementById("gloss-toggle").classList.toggle("on", useGlossary);
@@ -698,6 +760,226 @@ function setSize(px) {
   document.querySelectorAll("#size-seg button").forEach(b => b.classList.toggle("active", +b.dataset.s === px));
 }
 function applySize() { document.documentElement.style.setProperty("--cap-size", capSize + "px"); }
+
+// ── 동시통역 (Gemini Live) 엔진 ───────────────────────
+let liveOn = false, liveReady = false, liveStopping = false, liveReconnectAttempt = 0;
+let liveWs = null, liveAudioCtx = null, livePlayCtx = null, liveWorkletNode = null, liveStream = null;
+let livePlayHead = 0;           // 끊김 없는 재생 스케줄링용 플레이헤드(초)
+let liveInBuf = "", liveOutBuf = "", liveCurBlock = null;
+
+// AudioWorklet 프로세서(인라인 Blob) — 입력 프레임 누적해 메인스레드로 post
+const WORKLET_CODE =
+  "class CaptureProcessor extends AudioWorkletProcessor {" +
+  "  constructor(){ super(); this._buf=[]; this._target=2048; }" +
+  "  process(inputs){ const ch=inputs[0]&&inputs[0][0];" +
+  "    if(ch){ for(let i=0;i<ch.length;i++) this._buf.push(ch[i]);" +
+  "      if(this._buf.length>=this._target){ this.port.postMessage(Float32Array.from(this._buf)); this._buf=[]; } }" +
+  "    return true; } }" +
+  "registerProcessor('capture-processor', CaptureProcessor);";
+
+// 타깃 언어 라벨/활성표시 갱신 (日↔한 원터치 + EN 보조)
+function reflectLiveLang() {
+  const swap = document.getElementById("live-swap");
+  const en = document.getElementById("live-en");
+  // swap 버튼은 항상 일↔한 토글. 현재 타깃을 보여줌(들리는 언어 → 타깃)
+  if (liveTargetLang === "ko") swap.textContent = "日 → 한 ⇄";
+  else if (liveTargetLang === "ja") swap.textContent = "한 → 日 ⇄";
+  else swap.textContent = "日 ⇄ 한";
+  swap.classList.toggle("active", liveTargetLang === "ko" || liveTargetLang === "ja");
+  en.classList.toggle("active", liveTargetLang === "en");
+}
+function swapLiveLang() {
+  // 일↔한 원터치 토글. EN 상태였으면 한국어(일본어 듣기)로 복귀.
+  liveTargetLang = liveTargetLang === "ko" ? "ja" : "ko";
+  reflectLiveLang();
+  if (liveOn) restartLive();
+}
+function setLiveLang(l) {
+  liveTargetLang = l;
+  reflectLiveLang();
+  if (liveOn) restartLive();
+}
+function toggleEcho() {
+  liveEcho = !liveEcho;
+  const b = document.getElementById("live-echo");
+  b.textContent = "echo " + (liveEcho ? "ON" : "OFF");
+  b.classList.toggle("active", liveEcho);
+  if (liveOn) restartLive();
+}
+function toggleMute() {
+  liveMuted = !liveMuted;
+  const b = document.getElementById("live-mute");
+  b.textContent = liveMuted ? "🔇 자막만" : "🔊 음성";
+  b.classList.toggle("active", liveMuted);
+}
+function restartLive() { stopLive(); setTimeout(() => { if (uiMode === "live") startLive(); }, 250); }
+
+function toggleLive() { liveOn ? stopLive() : startLive(); }
+
+async function startLive() {
+  if (liveOn) return;
+  if (!googleKey) { openSettings(); toast("Google AI Studio 키를 먼저 입력하세요"); return; }
+  try {
+    liveStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (e) { toast("마이크 권한이 필요합니다"); return; }
+
+  liveOn = true; liveStopping = false; liveReconnectAttempt = 0;
+  document.getElementById("v-mic").classList.add("on");
+
+  // 캡처 컨텍스트 + AudioWorklet
+  try {
+    liveAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    try { await liveAudioCtx.resume(); } catch(_){}
+    const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
+    const url = URL.createObjectURL(blob);
+    await liveAudioCtx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    const src = liveAudioCtx.createMediaStreamSource(liveStream);
+    liveWorkletNode = new AudioWorkletNode(liveAudioCtx, "capture-processor");
+    liveWorkletNode.port.onmessage = (ev) => sendCapture(ev.data);
+    src.connect(liveWorkletNode);   // 스피커엔 연결 안 함(피드백 방지)
+  } catch (e) {
+    toast("오디오 초기화 실패: " + (e.message || e)); stopLive(); return;
+  }
+
+  // 재생 컨텍스트 (사용자 제스처=시작버튼 이후라 autoplay 허용)
+  try {
+    livePlayCtx = new (window.AudioContext || window.webkitAudioContext)();
+    try { await livePlayCtx.resume(); } catch(_){}
+  } catch(_){}
+  livePlayHead = 0;
+
+  liveConnect();
+}
+
+function stopLive() {
+  liveStopping = true; liveReady = false;
+  const wasOn = liveOn; liveOn = false;
+  document.getElementById("v-mic").classList.remove("on");
+  if (liveWs) { try { liveWs.close(); } catch(_){} liveWs = null; }
+  if (liveWorkletNode) { try { liveWorkletNode.port.onmessage = null; liveWorkletNode.disconnect(); } catch(_){} liveWorkletNode = null; }
+  if (liveStream) { try { liveStream.getTracks().forEach(t => t.stop()); } catch(_){} liveStream = null; }
+  if (liveAudioCtx) { try { liveAudioCtx.close(); } catch(_){} liveAudioCtx = null; }
+  if (livePlayCtx) { try { livePlayCtx.close(); } catch(_){} livePlayCtx = null; }
+  if (liveInBuf || liveOutBuf) finalizeLiveTurn();
+  if (wasOn) setStatus("v", "", "대기 중");
+}
+
+function sendCapture(float32) {
+  if (!liveReady || !liveWs || liveWs.readyState !== WebSocket.OPEN) return;
+  try {
+    const b64 = L.captureToBase64(float32, liveAudioCtx.sampleRate);
+    liveWs.send(JSON.stringify(L.buildAudioInput(b64)));
+  } catch(_){}
+}
+
+function liveConnect() {
+  liveReady = false;
+  setStatus("v", "proc", "연결 중…");
+  let ws;
+  try { ws = new WebSocket(L.geminiWsUrl(googleKey)); }
+  catch (e) { toast(L.geminiErrorMessage(e)); stopLive(); return; }
+  liveWs = ws;
+  ws.binaryType = "arraybuffer";
+
+  ws.onopen = () => {
+    try { ws.send(JSON.stringify(L.buildGeminiSetup({ targetLang: liveTargetLang, echo: liveEcho }))); }
+    catch(_){}
+  };
+  ws.onmessage = async (ev) => {
+    let text = ev.data;
+    try {
+      if (text instanceof ArrayBuffer) text = new TextDecoder().decode(text);
+      else if (typeof Blob !== "undefined" && text instanceof Blob) text = await text.text();
+    } catch(_) { return; }
+    let obj; try { obj = JSON.parse(text); } catch(_) { return; }
+    handleLiveMessage(L.parseGeminiMessage(obj));
+  };
+  ws.onerror = () => { /* onclose 에서 일괄 처리 */ };
+  ws.onclose = (ev) => {
+    if (liveStopping || !liveOn) return;
+    if (liveReconnectAttempt < 3) {
+      liveReconnectAttempt++;
+      const delay = L.nextBackoffDelay(liveReconnectAttempt, 500, 8000);
+      setStatus("v", "proc", "재연결 " + liveReconnectAttempt + "/3 …");
+      setTimeout(() => { if (liveOn && !liveStopping) liveConnect(); }, delay);
+    } else {
+      toast(L.geminiErrorMessage({ code: ev && ev.code, message: ev && ev.reason }));
+      stopLive();
+    }
+  };
+}
+
+function handleLiveMessage(p) {
+  if (p.setupComplete) {
+    liveReady = true; liveReconnectAttempt = 0;
+    setStatus("v", "on", "동시통역 중…");
+    return;
+  }
+  if (p.error) toast(L.geminiErrorMessage({ message: p.error }));
+  if (p.inputText) liveInBuf += p.inputText;
+  if (p.outputText) liveOutBuf += p.outputText;
+  if (p.inputText || p.outputText) liveUpdateBlock(liveInBuf, liveOutBuf, true);
+  if (!liveMuted) for (const b64 of p.audio) schedulePlayback(b64);
+  if (p.turnComplete) finalizeLiveTurn();
+}
+
+function schedulePlayback(b64) {
+  if (!livePlayCtx) return;
+  const f32 = L.base64ToFloat32(b64);
+  if (!f32.length) return;
+  const buf = livePlayCtx.createBuffer(1, f32.length, L.GEMINI_OUT_RATE);
+  if (buf.copyToChannel) buf.copyToChannel(f32, 0); else buf.getChannelData(0).set(f32);
+  const node = livePlayCtx.createBufferSource();
+  node.buffer = buf; node.connect(livePlayCtx.destination);
+  const start = Math.max(livePlayCtx.currentTime, livePlayHead);
+  try { node.start(start); } catch(_) { return; }
+  livePlayHead = start + buf.duration;
+}
+
+function finalizeLiveTurn() {
+  const inT = (liveInBuf || "").trim(), outT = (liveOutBuf || "").trim();
+  if (inT || outT) {
+    liveUpdateBlock(inT, outT, false);
+    entries.push({
+      time: nowTime(),
+      srcLang: L.detectLangHeuristic(inT),
+      tgtLang: liveTargetLang,
+      srcText: inT || "(음성)",
+      translated: outT || "(음성)",
+    });
+    persist();
+  }
+  liveInBuf = ""; liveOutBuf = ""; liveCurBlock = null;
+}
+
+function liveUpdateBlock(inT, outT, active) {
+  const em = document.getElementById("live-empty"); if (em) em.remove();
+  if (!liveCurBlock) {
+    liveCurBlock = document.createElement("div");
+    liveCurBlock.className = "block active";
+    liveCurBlock.innerHTML = '<div class="block-time">' + nowTime() + '</div><div class="block-src"></div><div class="block-tgt"></div>';
+    const out = document.getElementById("live-output");
+    out.appendChild(liveCurBlock); out.scrollTop = out.scrollHeight;
+  }
+  liveCurBlock.querySelector(".block-src").textContent = inT;
+  const tgt = liveCurBlock.querySelector(".block-tgt");
+  if (active) tgt.innerHTML = esc(outT) + '<span class="cursor"></span>';
+  else { tgt.textContent = outT; liveCurBlock.classList.remove("active"); }
+  const out = document.getElementById("live-output"); out.scrollTop = out.scrollHeight;
+}
+
+function renderLiveEntry(e) {
+  const em = document.getElementById("live-empty"); if (em) em.remove();
+  const b = document.createElement("div");
+  b.className = "block";
+  b.innerHTML = '<div class="block-time">' + e.time + '</div><div class="block-src"></div><div class="block-tgt"></div>';
+  b.querySelector(".block-src").textContent = e.srcText;
+  b.querySelector(".block-tgt").textContent = e.translated;
+  document.getElementById("live-output").appendChild(b);
+}
 
 // ── 상태/유틸 ─────────────────────────────────────────
 function setStatus(prefix, type, txt) {

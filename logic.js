@@ -466,6 +466,226 @@
 
   var CLAUDE_MODEL = "claude-haiku-4-5-20251001";
 
+  // ──────────────────────────────────────────────────────────────
+  // 9. Gemini Live 동시통역 (v2) — 순수 변환·프로토콜·파싱
+  //    오디오 IO/WS 는 UI 담당. 여기 함수는 전부 결정적·테스트가능.
+  // ──────────────────────────────────────────────────────────────
+  var GEMINI_MODEL = "models/gemini-3.5-live-translate-preview";
+  var GEMINI_LANGS = ["ko", "ja", "en"];
+  var GEMINI_IN_RATE = 16000; // 입력 PCM
+  var GEMINI_OUT_RATE = 24000; // 수신 PCM
+
+  // 입력 샘플레이트 → 16kHz 다운샘플(구간 평균). 동률이면 사본, 업샘플은 미지원.
+  function downsampleFloat32(input, inputRate, targetRate) {
+    targetRate = targetRate || GEMINI_IN_RATE;
+    if (inputRate === targetRate) return Float32Array.from(input);
+    if (inputRate < targetRate) {
+      // 업샘플 불필요(마이크는 보통 44.1/48k). 안전하게 사본 반환.
+      return Float32Array.from(input);
+    }
+    var ratio = inputRate / targetRate;
+    var newLen = Math.round(input.length / ratio);
+    var out = new Float32Array(newLen);
+    for (var i = 0; i < newLen; i++) {
+      var start = Math.floor(i * ratio);
+      var end = Math.floor((i + 1) * ratio);
+      var sum = 0, count = 0;
+      for (var j = start; j < end && j < input.length; j++) {
+        sum += input[j];
+        count++;
+      }
+      out[i] = count ? sum / count : input[start] || 0;
+    }
+    return out;
+  }
+
+  function floatTo16BitPCM(float32) {
+    var out = new Int16Array(float32.length);
+    for (var i = 0; i < float32.length; i++) {
+      var s = Math.max(-1, Math.min(1, float32[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+
+  function int16ToLEBytes(int16) {
+    var out = new Uint8Array(int16.length * 2);
+    for (var i = 0; i < int16.length; i++) {
+      out[i * 2] = int16[i] & 0xff;
+      out[i * 2 + 1] = (int16[i] >> 8) & 0xff;
+    }
+    return out;
+  }
+
+  function leBytesToInt16(bytes) {
+    var n = Math.floor(bytes.length / 2);
+    var out = new Int16Array(n);
+    for (var i = 0; i < n; i++) {
+      var v = bytes[i * 2] | (bytes[i * 2 + 1] << 8);
+      if (v >= 0x8000) v -= 0x10000;
+      out[i] = v;
+    }
+    return out;
+  }
+
+  function pcm16ToFloat32(int16) {
+    var out = new Float32Array(int16.length);
+    for (var i = 0; i < int16.length; i++) out[i] = int16[i] / 0x8000;
+    return out;
+  }
+
+  // base64 — btoa/Buffer 무의존(node·브라우저 동일 동작, 테스트 가능)
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function bytesToBase64(bytes) {
+    var out = "";
+    for (var i = 0; i < bytes.length; i += 3) {
+      var b0 = bytes[i];
+      var b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+      var b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += B64[b0 >> 2];
+      out += B64[((b0 & 3) << 4) | (b1 >> 4)];
+      out += i + 1 < bytes.length ? B64[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+      out += i + 2 < bytes.length ? B64[b2 & 63] : "=";
+    }
+    return out;
+  }
+  var _B64REV = null;
+  function base64ToBytes(b64) {
+    if (!_B64REV) {
+      _B64REV = {};
+      for (var k = 0; k < B64.length; k++) _B64REV[B64[k]] = k;
+    }
+    var clean = (b64 || "").replace(/=+$/, "").replace(/[^A-Za-z0-9+/]/g, "");
+    var out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+    var p = 0, bits = 0, acc = 0;
+    for (var i = 0; i < clean.length; i++) {
+      acc = (acc << 6) | _B64REV[clean[i]];
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out[p++] = (acc >> bits) & 0xff;
+      }
+    }
+    return out.subarray(0, p);
+  }
+
+  // 합성 변환: 마이크 Float32(inputRate) → 16kHz PCM16 base64 (WS 전송용)
+  function captureToBase64(float32, inputRate) {
+    var ds = downsampleFloat32(float32, inputRate, GEMINI_IN_RATE);
+    var pcm = floatTo16BitPCM(ds);
+    return bytesToBase64(int16ToLEBytes(pcm));
+  }
+  // 수신 base64 PCM16 → Float32 (재생용). 기본 24kHz.
+  function base64ToFloat32(b64) {
+    return pcm16ToFloat32(leBytesToInt16(base64ToBytes(b64)));
+  }
+
+  // ── Gemini WS 프로토콜 ──
+  function geminiWsUrl(key) {
+    return (
+      "wss://generativelanguage.googleapis.com/ws/" +
+      "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" +
+      encodeURIComponent(key || "")
+    );
+  }
+
+  function buildGeminiSetup(opts) {
+    opts = opts || {};
+    return {
+      setup: {
+        model: opts.model || GEMINI_MODEL,
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          translationConfig: {
+            targetLanguageCode: opts.targetLang || "ko",
+            echoTargetLanguage: opts.echo !== false,
+          },
+        },
+      },
+    };
+  }
+
+  function buildAudioInput(base64) {
+    return {
+      realtimeInput: {
+        audio: { data: base64, mimeType: "audio/pcm;rate=16000" },
+      },
+    };
+  }
+
+  /*
+   * 서버 메시지 방어적 파싱(preview 모델 — 스키마 변동 대비).
+   * 반환: { audio:[base64...], inputText, outputText, turnComplete, setupComplete, error }
+   */
+  function parseGeminiMessage(msg) {
+    var out = {
+      audio: [],
+      inputText: "",
+      outputText: "",
+      turnComplete: false,
+      setupComplete: false,
+      error: null,
+    };
+    if (!msg || typeof msg !== "object") return out;
+    if (msg.setupComplete) out.setupComplete = true;
+    if (msg.error) {
+      out.error = msg.error.message || String(msg.error.code || "error");
+    }
+    var sc = msg.serverContent;
+    if (sc && typeof sc === "object") {
+      if (sc.turnComplete) out.turnComplete = true;
+      if (sc.inputTranscription && typeof sc.inputTranscription.text === "string") {
+        out.inputText = sc.inputTranscription.text;
+      }
+      if (sc.outputTranscription && typeof sc.outputTranscription.text === "string") {
+        out.outputText = sc.outputTranscription.text;
+      }
+      var mt = sc.modelTurn;
+      if (mt && Array.isArray(mt.parts)) {
+        for (var i = 0; i < mt.parts.length; i++) {
+          var part = mt.parts[i];
+          var inl = part && part.inlineData;
+          if (
+            inl &&
+            typeof inl.data === "string" &&
+            (!inl.mimeType || inl.mimeType.indexOf("audio") !== -1)
+          ) {
+            out.audio.push(inl.data);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // 지수 백오프(시도 1→base, 2→2x, 3→4x … max 상한)
+  function nextBackoffDelay(attempt, baseMs, maxMs) {
+    baseMs = baseMs || 500;
+    maxMs = maxMs || 8000;
+    var d = baseMs * Math.pow(2, Math.max(0, attempt - 1));
+    return Math.min(d, maxMs);
+  }
+
+  // 에러 → 한국어 안내(429/할당량·키오류 구분)
+  function geminiErrorMessage(err) {
+    var code = err && err.code;
+    var s = "";
+    if (err) s = typeof err === "string" ? err : err.message || "";
+    if (code === 429 || /quota|RESOURCE_EXHAUSTED|\b429\b/i.test(s)) {
+      return "Gemini 할당량 초과 — 무료 티어 한도이거나 과금 한도입니다. 잠시 후 다시 시도하세요.";
+    }
+    if (
+      code === 401 ||
+      code === 403 ||
+      /API key|PERMISSION_DENIED|UNAUTHENTICATED|invalid.*key|api[_ ]?key/i.test(s)
+    ) {
+      return "Google API 키 오류 — AI Studio 키를 확인하세요.";
+    }
+    return s || "Gemini 연결 오류가 발생했습니다.";
+  }
+
   return {
     SYSTEM_PROMPTS: SYSTEM_PROMPTS,
     DIRECTIONS: DIRECTIONS,
@@ -486,5 +706,25 @@
     formatSessionLog: formatSessionLog,
     serializeSession: serializeSession,
     deserializeSession: deserializeSession,
+    // ── Gemini Live (v2) ──
+    GEMINI_MODEL: GEMINI_MODEL,
+    GEMINI_LANGS: GEMINI_LANGS,
+    GEMINI_IN_RATE: GEMINI_IN_RATE,
+    GEMINI_OUT_RATE: GEMINI_OUT_RATE,
+    downsampleFloat32: downsampleFloat32,
+    floatTo16BitPCM: floatTo16BitPCM,
+    int16ToLEBytes: int16ToLEBytes,
+    leBytesToInt16: leBytesToInt16,
+    pcm16ToFloat32: pcm16ToFloat32,
+    bytesToBase64: bytesToBase64,
+    base64ToBytes: base64ToBytes,
+    captureToBase64: captureToBase64,
+    base64ToFloat32: base64ToFloat32,
+    geminiWsUrl: geminiWsUrl,
+    buildGeminiSetup: buildGeminiSetup,
+    buildAudioInput: buildAudioInput,
+    parseGeminiMessage: parseGeminiMessage,
+    nextBackoffDelay: nextBackoffDelay,
+    geminiErrorMessage: geminiErrorMessage,
   };
 });
