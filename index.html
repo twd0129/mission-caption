@@ -319,13 +319,17 @@
       <button class="dir" id="live-swap" style="font-size:13px;padding:9px 16px;border-color:var(--accent);color:var(--accent);background:rgba(200,169,126,0.1);flex-shrink:0;" onclick="swapLiveLang()">日 → 한 ⇄</button>
       <button class="dir" id="live-en" data-l="en" onclick="setLiveLang('en')" style="flex-shrink:0;">EN</button>
       <button class="dir" id="live-echo" onclick="toggleEcho()">echo ON</button>
-      <button class="dir" id="live-mute" onclick="toggleMute()">🔊 음성</button>
+      <button class="dir" id="live-audio" onclick="toggleAudioOut()" title="서버가 음성을 생성해 비용이 약 6배 증가합니다">음성 출력 (~6배↑)</button>
     </div>
     <div id="live-output" style="flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:22px 20px 12px; display:flex; flex-direction:column;">
       <div class="empty" id="live-empty">
         <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-        <p>시작을 눌러 동시통역 (음성→음성)</p>
+        <p>중요한 자리용 — 음성→자막 동시통역.<br>일상 대화는 '대화' 탭(무료 Web Speech)을 권장합니다.</p>
       </div>
+    </div>
+    <div id="live-meter" style="flex-shrink:0; padding:7px 20px; border-top:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; font-size:11px; color:var(--text-dim); letter-spacing:.03em;">
+      <span id="live-elapsed">⏱ 00:00</span>
+      <span id="live-cost">약 $0.000 · 자막만(~$0.3/h)</span>
     </div>
     <div class="bottom">
       <div class="status"><div class="dot" id="v-dot"></div><span class="stxt" id="v-stxt">대기 중</span></div>
@@ -338,7 +342,7 @@
       </div>
     </div>
     <p style="font-size:10px;color:var(--text-dimmer);text-align:center;padding:0 16px 8px;line-height:1.6;">
-      Gemini Live preview — 무료 티어 한도 있음. 장시간 사용 시 과금될 수 있습니다.
+      Gemini Live preview — 자막만 시간당 ~$0.3, 음성 출력 시 ~$2. 일상 대화는 '대화' 탭(무료)을 쓰세요.
     </p>
   </div>
 </div>
@@ -392,7 +396,10 @@ let convActive = false, convFinal = "";
 // 동시통역(Gemini Live) 상태
 let liveTargetLang = "ko";
 let liveEcho = true;
-let liveMuted = false;
+let liveWantAudio = false;     // 음성 출력(재생). 기본 OFF = 자막만(비용 ~6배 절감)
+let liveForceAudio = false;    // 서버가 TEXT 거부 → AUDIO 폴백된 상태
+let liveCurModality = "TEXT";  // 현재 연결의 실제 모달리티(과금 판단용)
+let liveStartMs = 0, liveCostTimer = null;
 
 const queue = L.createQueue(processItem);
 
@@ -404,6 +411,8 @@ window.addEventListener("load", () => {
   renderDirbar();
   reflectLiveLang();
   document.getElementById("live-echo").classList.toggle("active", liveEcho);
+  document.getElementById("live-audio").classList.toggle("active", liveWantAudio);
+  updateCostLabel();
   if (apiKey) showApp();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
@@ -806,11 +815,11 @@ function toggleEcho() {
   b.classList.toggle("active", liveEcho);
   if (liveOn) restartLive();
 }
-function toggleMute() {
-  liveMuted = !liveMuted;
-  const b = document.getElementById("live-mute");
-  b.textContent = liveMuted ? "🔇 자막만" : "🔊 음성";
-  b.classList.toggle("active", liveMuted);
+function toggleAudioOut() {
+  liveWantAudio = !liveWantAudio;
+  document.getElementById("live-audio").classList.toggle("active", liveWantAudio);
+  // 음성 출력 ON/OFF 는 모달리티(AUDIO↔TEXT)를 바꾼다 → 재연결로 적용
+  if (liveOn) restartLive(); else updateCostLabel();
 }
 function restartLive() { stopLive(); setTimeout(() => { if (uiMode === "live") startLive(); }, 250); }
 
@@ -825,8 +834,9 @@ async function startLive() {
     });
   } catch (e) { toast("마이크 권한이 필요합니다"); return; }
 
-  liveOn = true; liveStopping = false; liveReconnectAttempt = 0;
+  liveOn = true; liveStopping = false; liveReconnectAttempt = 0; liveForceAudio = false;
   document.getElementById("v-mic").classList.add("on");
+  startCostMeter();
 
   // 캡처 컨텍스트 + AudioWorklet
   try {
@@ -857,6 +867,7 @@ async function startLive() {
 function stopLive() {
   liveStopping = true; liveReady = false;
   const wasOn = liveOn; liveOn = false;
+  stopCostMeter();
   document.getElementById("v-mic").classList.remove("on");
   if (liveWs) { try { liveWs.close(); } catch(_){} liveWs = null; }
   if (liveWorkletNode) { try { liveWorkletNode.port.onmessage = null; liveWorkletNode.disconnect(); } catch(_){} liveWorkletNode = null; }
@@ -884,8 +895,14 @@ function liveConnect() {
   liveWs = ws;
   ws.binaryType = "arraybuffer";
 
+  // 비용절감: 음성 미요청이고 TEXT 폴백 안 된 상태면 TEXT(자막만), 아니면 AUDIO.
+  // 두 경로 다 구현 — 서버가 TEXT 거부 시 onclose 에서 AUDIO 폴백.
+  const modality = (liveWantAudio || liveForceAudio) ? "AUDIO" : "TEXT";
+  liveCurModality = modality;
+  updateCostLabel();
+
   ws.onopen = () => {
-    try { ws.send(JSON.stringify(L.buildGeminiSetup({ targetLang: liveTargetLang, echo: liveEcho }))); }
+    try { ws.send(JSON.stringify(L.buildGeminiSetup({ targetLang: liveTargetLang, echo: liveEcho, modality }))); }
     catch(_){}
   };
   ws.onmessage = async (ev) => {
@@ -900,6 +917,15 @@ function liveConnect() {
   ws.onerror = () => { /* onclose 에서 일괄 처리 */ };
   ws.onclose = (ev) => {
     if (liveStopping || !liveOn) return;
+    // ① TEXT 거부 추정: setup 완료 전 종료 + TEXT 시도였음 → AUDIO 1회 폴백(자막만 유지)
+    if (!liveReady && liveCurModality === "TEXT" && !liveForceAudio) {
+      liveForceAudio = true;
+      setStatus("v", "proc", "자막전용 미지원 → 음성모드 폴백…");
+      toast("자막 전용 모드 미지원 — 음성모드로 폴백(과금↑). 재생은 OFF 유지(자막만).");
+      setTimeout(() => { if (liveOn && !liveStopping) liveConnect(); }, 300);
+      return;
+    }
+    // ② 일반 비정상 종료 → 지수 백오프 재연결(3회)
     if (liveReconnectAttempt < 3) {
       liveReconnectAttempt++;
       const delay = L.nextBackoffDelay(liveReconnectAttempt, 500, 8000);
@@ -915,14 +941,17 @@ function liveConnect() {
 function handleLiveMessage(p) {
   if (p.setupComplete) {
     liveReady = true; liveReconnectAttempt = 0;
-    setStatus("v", "on", "동시통역 중…");
+    const tier = liveCurModality === "AUDIO" ? "음성모드" : "자막모드";
+    setStatus("v", "on", "동시통역 중 · " + tier);
+    updateCostLabel();
     return;
   }
   if (p.error) toast(L.geminiErrorMessage({ message: p.error }));
   if (p.inputText) liveInBuf += p.inputText;
   if (p.outputText) liveOutBuf += p.outputText;
   if (p.inputText || p.outputText) liveUpdateBlock(liveInBuf, liveOutBuf, true);
-  if (!liveMuted) for (const b64 of p.audio) schedulePlayback(b64);
+  // 음성 출력 ON 일 때만 재생. OFF 면 오디오 파트는 버리고 자막만(비용은 모달리티가 결정).
+  if (liveWantAudio) for (const b64 of p.audio) schedulePlayback(b64);
   if (p.turnComplete) finalizeLiveTurn();
 }
 
@@ -979,6 +1008,27 @@ function renderLiveEntry(e) {
   b.querySelector(".block-src").textContent = e.srcText;
   b.querySelector(".block-tgt").textContent = e.translated;
   document.getElementById("live-output").appendChild(b);
+}
+
+// ── 비용 미터 (경과시간 × 모달리티 단가) ──────────────
+function startCostMeter() {
+  liveStartMs = Date.now();
+  updateCostLabel();
+  clearInterval(liveCostTimer);
+  liveCostTimer = setInterval(updateCostLabel, 1000);
+}
+function stopCostMeter() { clearInterval(liveCostTimer); liveCostTimer = null; }
+function updateCostLabel() {
+  const el = document.getElementById("live-elapsed");
+  const ce = document.getElementById("live-cost");
+  if (!el || !ce) return;
+  // 과금 기준은 '서버가 AUDIO 생성 중인가' = 현재 모달리티(클라 재생 여부 아님)
+  const billedAudio = liveOn && liveCurModality === "AUDIO";
+  const sec = (liveOn && liveStartMs) ? (Date.now() - liveStartMs) / 1000 : 0;
+  const cost = L.estimateLiveCost(sec, billedAudio);
+  el.textContent = "⏱ " + pad(Math.floor(sec / 60)) + ":" + pad(Math.floor(sec % 60));
+  const tier = billedAudio ? "음성(~$2/h)" : "자막만(~$0.3/h)";
+  ce.textContent = "약 $" + cost.toFixed(3) + " · " + tier;
 }
 
 // ── 상태/유틸 ─────────────────────────────────────────

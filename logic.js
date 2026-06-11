@@ -589,13 +589,19 @@
     );
   }
 
+  /*
+   * setup 메시지. 비용절감(v2.1): responseModalities 는 opts.modality 로 결정 —
+   * 기본 "TEXT"(자막만, 입력비용만 ~$0.3/h). 서버가 TEXT 미지원이면 호출측이
+   * "AUDIO"로 폴백(음성생성 과금 ~$2/h). 두 경우 모두 outputAudioTranscription 유지해
+   * 자막은 항상 확보한다(AUDIO 모드의 outputTranscription / TEXT 모드의 parts[].text).
+   */
   function buildGeminiSetup(opts) {
     opts = opts || {};
     return {
       setup: {
         model: opts.model || GEMINI_MODEL,
         generationConfig: {
-          responseModalities: ["AUDIO"],
+          responseModalities: [opts.modality || "TEXT"],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           translationConfig: {
@@ -605,6 +611,15 @@
         },
       },
     };
+  }
+
+  // Gemini Live 추정 단가(분당, USD). 입력은 항상, 음성출력은 서버가 AUDIO 생성 시에만.
+  var GEMINI_COST = { inputPerMin: 0.0053, audioOutPerMin: 0.0315 };
+  // elapsedSec 경과 + audioBilled(서버가 AUDIO 생성 중인가) → 추정 누적비용 USD
+  function estimateLiveCost(elapsedSec, audioBilled) {
+    var min = (elapsedSec || 0) / 60;
+    var perMin = GEMINI_COST.inputPerMin + (audioBilled ? GEMINI_COST.audioOutPerMin : 0);
+    return min * perMin;
   }
 
   function buildAudioInput(base64) {
@@ -646,7 +661,10 @@
       if (mt && Array.isArray(mt.parts)) {
         for (var i = 0; i < mt.parts.length; i++) {
           var part = mt.parts[i];
-          var inl = part && part.inlineData;
+          if (!part) continue;
+          // TEXT 모달리티: 번역문이 parts[].text 로 온다 → outputText 에 누적
+          if (typeof part.text === "string") out.outputText += part.text;
+          var inl = part.inlineData;
           if (
             inl &&
             typeof inl.data === "string" &&
@@ -726,5 +744,7 @@
     parseGeminiMessage: parseGeminiMessage,
     nextBackoffDelay: nextBackoffDelay,
     geminiErrorMessage: geminiErrorMessage,
+    GEMINI_COST: GEMINI_COST,
+    estimateLiveCost: estimateLiveCost,
   };
 });

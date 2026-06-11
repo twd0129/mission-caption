@@ -66,14 +66,32 @@ test("downsampleFloat32: 48k→16k 길이 1/3, 동률은 그대로, 업샘플은
 });
 
 // ── 프로토콜 빌더 ───────────────────────────────────────
-test("buildGeminiSetup: 계약대로 (responseModalities/transcription/translationConfig)", () => {
+test("buildGeminiSetup: 계약대로 (transcription/translationConfig) + 기본 TEXT", () => {
   const s = L.buildGeminiSetup({ targetLang: "ko", echo: true });
   assert.equal(s.setup.model, L.GEMINI_MODEL);
-  assert.deepEqual(s.setup.generationConfig.responseModalities, ["AUDIO"]);
+  // 비용절감: 기본 모달리티는 TEXT(자막만)
+  assert.deepEqual(s.setup.generationConfig.responseModalities, ["TEXT"]);
   assert.deepEqual(s.setup.generationConfig.inputAudioTranscription, {});
   assert.deepEqual(s.setup.generationConfig.outputAudioTranscription, {});
   assert.equal(s.setup.generationConfig.translationConfig.targetLanguageCode, "ko");
   assert.equal(s.setup.generationConfig.translationConfig.echoTargetLanguage, true);
+});
+
+test("buildGeminiSetup: modality 폴백 — AUDIO 명시 시 ['AUDIO']", () => {
+  assert.deepEqual(L.buildGeminiSetup({ modality: "AUDIO" }).setup.generationConfig.responseModalities, ["AUDIO"]);
+  assert.deepEqual(L.buildGeminiSetup({ modality: "TEXT" }).setup.generationConfig.responseModalities, ["TEXT"]);
+  assert.deepEqual(L.buildGeminiSetup({}).setup.generationConfig.responseModalities, ["TEXT"]);
+});
+
+test("estimateLiveCost: 자막만(입력만) vs 음성(입력+음성출력)", () => {
+  // 60초 자막만 → 0.0053
+  assert.ok(Math.abs(L.estimateLiveCost(60, false) - 0.0053) < 1e-9);
+  // 60초 음성 → 0.0053 + 0.0315 = 0.0368
+  assert.ok(Math.abs(L.estimateLiveCost(60, true) - 0.0368) < 1e-9);
+  // 시간당: 자막 ~0.318, 음성 ~2.208
+  assert.ok(Math.abs(L.estimateLiveCost(3600, false) - 0.318) < 1e-6);
+  assert.ok(Math.abs(L.estimateLiveCost(3600, true) - 2.208) < 1e-6);
+  assert.equal(L.estimateLiveCost(0, true), 0);
 });
 
 test("buildGeminiSetup: echo 기본 true, 명시 false 반영, 타깃 기본 ko", () => {
@@ -102,9 +120,10 @@ test("parseGeminiMessage: 오디오 청크 + in/out transcription + turnComplete
       inputTranscription: { text: "Hello" },
       outputTranscription: { text: "안녕하세요" },
       modelTurn: {
+        // AUDIO 모달리티: 번역문은 outputTranscription, parts 는 오디오만(텍스트 미동반)
         parts: [
           { inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAAB" } },
-          { text: "ignore" },
+          { foo: 1 },
           { inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAAC" } },
         ],
       },
@@ -138,6 +157,17 @@ test("parseGeminiMessage: inlineData 없는 part / 비오디오 mime 무시", ()
     ] } },
   });
   assert.deepEqual(r.audio, ["OK_NO_MIME"]); // mime 없으면 허용, image는 제외
+});
+
+test("parseGeminiMessage: TEXT 모달리티 — parts[].text 를 outputText 로 누적", () => {
+  const r = L.parseGeminiMessage({
+    serverContent: { modelTurn: { parts: [
+      { text: "안녕" }, { text: "하세요" },
+    ] }, turnComplete: true },
+  });
+  assert.equal(r.outputText, "안녕하세요");
+  assert.deepEqual(r.audio, []);
+  assert.equal(r.turnComplete, true);
 });
 
 // ── 백오프 / 에러 메시지 ────────────────────────────────

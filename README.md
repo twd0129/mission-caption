@@ -20,7 +20,9 @@
 ## 모드
 
 - **강의 / 대화 (v1)** — Web Speech STT → Anthropic Haiku 번역(SSE). 6방향, 기본 **일→한(ja2ko)**.
-- **🎧 동시통역 (v2)** — Gemini 3.5 Live Translate 음성→음성. AudioWorklet 16kHz PCM16 캡처→base64 WS 전송, 24kHz PCM 수신 큐 재생, 원문/번역 자막 동시. 타깃 **日↔한 원터치 토글**(기본 한국어=일본어 듣기) + EN, echo·음소거 토글, WS 지수 백오프 재연결(3회). Google AI Studio 키는 설정에 별도 입력.
+- **🎧 동시통역 (v2)** — Gemini 3.5 Live Translate. **자막 우선(비용절감)**: `responseModalities:["TEXT"]` 먼저 시도 → 서버 거부 시 `["AUDIO"]` 폴백(자막만 표시, 재생 OFF). AudioWorklet 16kHz PCM16 캡처→base64 WS 전송, 음성 출력 ON 시에만 24kHz PCM 큐 재생. 원문/번역 자막 동시. 타깃 **日↔한 원터치 토글**(기본 한국어=일본어 듣기) + EN, echo·음성출력(~6배↑) 토글, **실시간 비용 미터**(자막 ~$0.3/h · 음성 ~$2/h), WS 지수 백오프 재연결(3회). Google AI Studio 키는 설정에 별도 입력.
+
+> **비용 운용**: 일상 대화 → '대화' 탭(무료 Web Speech) / 중요한 자리 → 동시통역(자막) / 음성 출력은 꼭 필요할 때만.
 
 ## 핵심 동작
 
