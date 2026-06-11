@@ -47,15 +47,16 @@
 ## 목표
 Gemini 3.5 Live Translate를 제3의 모드("동시통역")로 통합 — 음성→음성 실시간, 목소리 보존, 자동 언어감지.
 
-## API 계약 (공식 문서 확인됨)
+## API 계약 (2026-06-11 핸드셰이크 실측으로 보정 — test/live_contract.mjs)
 - WS: `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={GOOGLE_API_KEY}`
-- setup 메시지:
+- setup 메시지 (⚠️ transcription 두 필드는 **setup 레벨** — generationConfig 안에 넣으면 close 1007 즉시 거부, 실측):
 ```json
 {"setup":{"model":"models/gemini-3.5-live-translate-preview",
-  "generationConfig":{"responseModalities":["AUDIO"],
-    "inputAudioTranscription":{},"outputAudioTranscription":{},
+  "inputAudioTranscription":{},"outputAudioTranscription":{},
+  "generationConfig":{"responseModalities":["TEXT"],
     "translationConfig":{"targetLanguageCode":"ko","echoTargetLanguage":true}}}}
 ```
+- 모달리티 실측: **TEXT 수용됨**(자막 전용, 저비용 경로 유효) · AUDIO도 수용 — TEXT 우선, AUDIO는 음성출력 토글 시.
 - 오디오 입력: `{"realtimeInput":{"audio":{"data":"<base64 PCM16>","mimeType":"audio/pcm;rate=16000"}}}` (16kHz mono 16-bit LE)
 - 수신: `serverContent.modelTurn.parts[]`(24kHz PCM 오디오) + `inputTranscription`/`outputTranscription`(텍스트)
 - 언어: en/ja/ko 지원 (자동 감지 — 타깃만 지정)

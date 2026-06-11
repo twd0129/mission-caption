@@ -66,13 +66,16 @@ test("downsampleFloat32: 48k→16k 길이 1/3, 동률은 그대로, 업샘플은
 });
 
 // ── 프로토콜 빌더 ───────────────────────────────────────
-test("buildGeminiSetup: 계약대로 (transcription/translationConfig) + 기본 TEXT", () => {
+test("buildGeminiSetup: 계약대로 (transcription은 setup 레벨/translationConfig) + 기본 TEXT", () => {
   const s = L.buildGeminiSetup({ targetLang: "ko", echo: true });
   assert.equal(s.setup.model, L.GEMINI_MODEL);
   // 비용절감: 기본 모달리티는 TEXT(자막만)
   assert.deepEqual(s.setup.generationConfig.responseModalities, ["TEXT"]);
-  assert.deepEqual(s.setup.generationConfig.inputAudioTranscription, {});
-  assert.deepEqual(s.setup.generationConfig.outputAudioTranscription, {});
+  // 실측(live_contract.mjs): transcription 두 필드는 setup 레벨 — generationConfig 안이면 close 1007
+  assert.deepEqual(s.setup.inputAudioTranscription, {});
+  assert.deepEqual(s.setup.outputAudioTranscription, {});
+  assert.equal(s.setup.generationConfig.inputAudioTranscription, undefined);
+  assert.equal(s.setup.generationConfig.outputAudioTranscription, undefined);
   assert.equal(s.setup.generationConfig.translationConfig.targetLanguageCode, "ko");
   assert.equal(s.setup.generationConfig.translationConfig.echoTargetLanguage, true);
 });

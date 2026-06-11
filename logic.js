@@ -613,10 +613,12 @@
     return {
       setup: {
         model: opts.model || GEMINI_MODEL,
+        // 실측(2026-06-11, test/live_contract.mjs): transcription 두 필드는 setup 레벨이어야 한다.
+        // generationConfig 안에 두면 close 1007 'Unknown name inputAudioTranscription' 즉시 거부.
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         generationConfig: {
           responseModalities: [opts.modality || "TEXT"],
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
           translationConfig: {
             targetLanguageCode: opts.targetLang || "ko",
             echoTargetLanguage: opts.echo !== false,
