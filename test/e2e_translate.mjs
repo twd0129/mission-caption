@@ -22,7 +22,7 @@ const L = require("../logic.js");
 const __dir = dirname(fileURLToPath(import.meta.url));
 const ENV_PATH = resolve(__dir, "../../mission-caption/.env");
 
-function loadApiKey() {
+export function loadApiKey() {
   if (process.env.ANTHROPIC_API_KEY) return process.env.ANTHROPIC_API_KEY.trim();
   try {
     const env = readFileSync(ENV_PATH, "utf8");
@@ -65,7 +65,7 @@ const NOISE_PATTERNS = [
 
 const HANGUL_RE = /[가-힣]/;
 
-async function callClaude(apiKey, system, text) {
+export async function callClaude(apiKey, system, text) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -94,7 +94,7 @@ async function callClaude(apiKey, system, text) {
     .trim();
 }
 
-function judge(output) {
+export function judge(output) {
   const hit = REFUSAL_PATTERNS.find((p) => output.includes(p));
   if (hit) return { pass: false, reason: `거부·메타 문구 검출: "${hit}"` };
   const noise = NOISE_PATTERNS.find((p) => p.re.test(output));
@@ -105,14 +105,8 @@ function judge(output) {
   return { pass: true };
 }
 
-async function main() {
-  const apiKey = loadApiKey();
-  if (!apiKey) {
-    console.error(`[환경오류] ANTHROPIC_API_KEY 를 찾지 못함 (환경변수 또는 ${ENV_PATH})`);
-    process.exit(2);
-  }
-
-  // 실제 앱과 동일한 프롬프트 경로: resolveDirection → buildSystemPrompt(+프리셋)
+// 실제 앱과 동일한 프롬프트 경로: resolveDirection → buildSystemPrompt(+프리셋)
+export function buildJa2KoSystem() {
   const dir = L.resolveDirection("ja2ko");
   const system = L.buildSystemPrompt(dir.system, {
     context: L.REFORMED_PRESET.context,
@@ -120,6 +114,19 @@ async function main() {
     tgtLang: dir.tgt,
     useGlossary: true,
   });
+  return { dir, system };
+}
+
+export { ENV_PATH, L };
+
+async function main() {
+  const apiKey = loadApiKey();
+  if (!apiKey) {
+    console.error(`[환경오류] ANTHROPIC_API_KEY 를 찾지 못함 (환경변수 또는 ${ENV_PATH})`);
+    process.exit(2);
+  }
+
+  const { dir, system } = buildJa2KoSystem();
 
   console.log(`모델: ${L.CLAUDE_MODEL} | 방향: ${dir.label} | system ${system.length}자\n`);
 
@@ -152,4 +159,9 @@ async function main() {
   process.exit(fails ? 1 : 0);
 }
 
-main();
+// 직접 실행시에만 main (배치 스크립트가 import 해도 부수효과 없음)
+import { realpathSync } from "node:fs";
+const isMain =
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main();
