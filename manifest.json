@@ -1,0 +1,20 @@
+{
+  "name": "Mission Caption — 실시간 통역",
+  "short_name": "통역",
+  "description": "아이폰·맥 겸용 실시간 통역 (영·한·일 6방향) PWA",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0c0e12",
+  "theme_color": "#0c0e12",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "type": "image/svg+xml",
+      "sizes": "any",
+      "purpose": "any maskable"
+    }
+  ]
+}
